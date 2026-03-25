@@ -1103,6 +1103,8 @@ std::string GSHWDrawConfig::GetVSExpandName(u32 vsexpand)
 		case GSHWDrawConfig::VSExpand::Point: return "Point";
 		case GSHWDrawConfig::VSExpand::Line: return "Line";
 		case GSHWDrawConfig::VSExpand::Sprite: return "Sprite";
+		case GSHWDrawConfig::VSExpand::LineAA1: return "LineAA1";
+		case GSHWDrawConfig::VSExpand::TriangleAA1: return "TriangleAA1";
 		default: return std::to_string(vsexpand);
 	}
 }
@@ -1317,6 +1319,17 @@ std::string GSHWDrawConfig::GetSetDATMName(u32 datm)
 	};
 }
 
+std::string GSHWDrawConfig::GetPSAA1Name(u32 aa1)
+{
+	switch (static_cast<PSAA1Primitive>(aa1))
+	{
+		case PS_AA1_NONE: return "NONE";
+		case PS_AA1_LINE: return "LINE";
+		case PS_AA1_TRIANGLE: return "TRIANGLE";
+		default: return std::to_string(aa1);
+	}
+}
+
 static constexpr const char* INDENT = "  ";
 
 void GSHWDrawConfig::DumpPSSelector(std::ostream& out, const PSSelector& ps, const std::string& indent)
@@ -1381,6 +1394,10 @@ void GSHWDrawConfig::DumpPSSelector(std::ostream& out, const PSSelector& ps, con
 	out << indent << "point_sampler: " << static_cast<u32>(ps.point_sampler) << std::endl;
 	out << indent << "region_rect: " << static_cast<u32>(ps.region_rect) << std::endl;
 	out << indent << "scanmsk: " << static_cast<u32>(ps.scanmsk) << " # " << GSUtil::GetSCANMSKName(static_cast<u32>(ps.scanmsk)) << std::endl;
+	out << indent << "color_feedback: " << static_cast<u32>(ps.color_feedback) << std::endl;
+	out << indent << "depth_feedback: " << static_cast<u32>(ps.depth_feedback) << std::endl;
+	out << indent << "aa1: " << static_cast<u32>(ps.aa1) << " # " << GetPSAA1Name(static_cast<u32>(ps.aa1)) << std::endl;
+	out << indent << "abe: " << static_cast<u32>(ps.abe) << std::endl;
 }
 
 void GSHWDrawConfig::DumpVSSelector(std::ostream& out, const VSSelector& vs, const std::string& indent)
