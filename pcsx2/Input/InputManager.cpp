@@ -136,6 +136,9 @@ static std::mutex s_binding_map_write_lock;
 static std::mutex m_event_intercept_mutex;
 static InputInterceptHook::Callback m_event_intercept_callback;
 
+// UI navigation callback (game list controller support)
+static InputManager::UINavigationCallback s_ui_nav_callback;
+
 // Input sources. Keyboard/mouse don't exist here.
 static std::array<std::unique_ptr<InputSource>, static_cast<u32>(InputSourceType::Count)> s_input_sources;
 
@@ -624,7 +627,7 @@ void InputManager::AddBindings(const std::vector<std::string>& bindings, const I
 			// INISettingsInterface, can just update directly
 			si.SetStringList(section, key, new_bindings);
 			si.Save();
-		} 
+		}
 		else
 		{
 			// LayeredSettingsInterface, Need to find which layer our binding came from
@@ -1266,6 +1269,9 @@ bool InputManager::PreprocessEvent(InputBindingKey key, float value, GenericInpu
 		InputLayout layout = s_input_sources[static_cast<u32>(InputSourceType::SDL)]->GetControllerLayout(key.source_index);
 		if (ImGuiManager::ProcessGenericInputEvent(generic_key, layout, value) && value != 0.0f)
 			return true;
+
+		if (s_ui_nav_callback && s_ui_nav_callback(generic_key, value))
+			return true;
 	}
 
 	return false;
@@ -1516,6 +1522,22 @@ bool InputManager::HasHook()
 	return (bool)m_event_intercept_callback;
 }
 
+void InputManager::SetUINavigationCallback(UINavigationCallback callback)
+{
+	s_ui_nav_callback = std::move(callback);
+}
+
+void InputManager::RemoveUINavigationCallback()
+{
+	s_ui_nav_callback = {};
+}
+
+void InputManager::InvokeUINavigationEvent(GenericInputBinding key, float value)
+{
+	if (s_ui_nav_callback)
+		s_ui_nav_callback(key, value);
+}
+
 bool InputManager::DoEventHook(InputBindingKey key, float value)
 {
 	std::unique_lock<std::mutex> lock(m_event_intercept_mutex);
@@ -1558,7 +1580,7 @@ void InputManager::ReloadBindings(SettingsInterface& si, SettingsInterface& bind
 	for (u32 axis = 0; axis <= static_cast<u32>(InputPointerAxis::Y); axis++)
 	{
 		s_pointer_axis_speed[axis] = si.GetFloatValue("Pad", fmt::format("Pointer{}Speed", s_pointer_axis_setting_names[axis]).c_str(), 40.0f) /
-									 ui_ctrl_range * pointer_sensitivity;
+		                             ui_ctrl_range * pointer_sensitivity;
 		s_pointer_axis_dead_zone[axis] = std::min(
 			si.GetFloatValue("Pad", fmt::format("Pointer{}DeadZone", s_pointer_axis_setting_names[axis]).c_str(), 20.0f) / ui_ctrl_range, 1.0f);
 		s_pointer_axis_range[axis] = 1.0f - s_pointer_axis_dead_zone[axis];
