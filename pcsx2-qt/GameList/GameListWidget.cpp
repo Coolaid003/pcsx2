@@ -536,7 +536,6 @@ void GameListWidget::onRefreshComplete()
 		m_ui.stack->setCurrentIndex(2);
 		setFocusProxy(nullptr);
 	}
-
 }
 
 void GameListWidget::onSelectionModelCurrentChanged(const QModelIndex& current, const QModelIndex& previous)
