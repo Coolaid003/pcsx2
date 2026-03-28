@@ -491,6 +491,18 @@ bool GSDevice11::Create(GSVSyncMode vsync_mode, bool allow_present_throttle)
 
 	memset(&bd, 0, sizeof(bd));
 
+	bd.ByteWidth = sizeof(GSHWDrawConfig::VSConstantBuffer);
+	bd.Usage = D3D11_USAGE_DEFAULT;
+	bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+
+	if (FAILED(m_dev->CreateBuffer(&bd, nullptr, m_vs_pc.put())))
+	{
+		Console.Error("D3D11: Failed to create vertex shader push constant buffer.");
+		return false;
+	}
+
+	memset(&bd, 0, sizeof(bd));
+
 	bd.ByteWidth = sizeof(GSHWDrawConfig::PSConstantBuffer);
 	bd.Usage = D3D11_USAGE_DEFAULT;
 	bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
@@ -500,6 +512,8 @@ bool GSDevice11::Create(GSVSyncMode vsync_mode, bool allow_present_throttle)
 		Console.Error("D3D11: Failed to create pixel shader constant buffer.");
 		return false;
 	}
+
+	VSSetPushConstants(0, 0, true); // Avoid undefined data.
 
 	// create layout
 
@@ -587,6 +601,7 @@ void GSDevice11::Destroy()
 
 	m_vs.clear();
 	m_vs_cb.reset();
+	m_vs_pc.reset();
 	m_gs.clear();
 	m_ps.clear();
 	m_ps_cb.reset();
@@ -1178,21 +1193,22 @@ void GSDevice11::DrawIndexedPrimitive(int offset, int count)
 	m_ctx->DrawIndexed(count, m_index.start + offset, m_vertex.start);
 }
 
-void GSDevice11::DrawVertexShaderIndexedPrimitive(int offset, int count, int expansion_factor)
+void GSDevice11::DrawVSExpandIndexedPrimitive(int offset, int count, bool vs_indexing, int vs_indexing_expansion)
 {
 	pxAssert(offset + count <= (int)m_index.count);
 
-	// Vertex shader needs the updated offset into the index buffer since the vertex ID resets every draw call.
-	int full_offset = m_index.start + offset;
-	if (m_vs_cb_cache.base_vertex_index.y != full_offset)
-	{
-		m_vs_cb_cache.base_vertex_index.y = full_offset;
-		m_ctx->UpdateSubresource(m_vs_cb.get(), 0, NULL, &m_vs_cb_cache, 0, 0);
-	}
-
 	g_perfmon.Put(GSPerfMon::DrawCalls, 1);
 	PSUpdateShaderState(true, true);
-	m_ctx->Draw(count * expansion_factor, 0);
+	if (vs_indexing)
+	{
+		VSSetPushConstants(m_vertex.start, m_index.start + offset);
+		m_ctx->Draw(count * vs_indexing_expansion, 0);
+	}
+	else
+	{
+		VSSetPushConstants(m_vertex.start);
+		m_ctx->DrawIndexed(count, m_index.start + offset, 0);
+	}
 }
 
 void GSDevice11::CommitClear(GSTexture* t)
@@ -2496,6 +2512,25 @@ void GSDevice11::VSSetShader(ID3D11VertexShader* vs, ID3D11Buffer* vs_cb)
 	}
 }
 
+void GSDevice11::VSSetPushConstants(u32 base_vertex, u32 base_index, bool force_update)
+{
+	GSHWDrawConfig::VSPushConstants vs_pc;
+	vs_pc.base_vertex = base_vertex;
+	vs_pc.base_index = base_index;
+
+	if (m_vs_pc_cache.Update(vs_pc) || force_update)
+	{
+		m_ctx->UpdateSubresource(m_vs_pc.get(), 0, NULL, &vs_pc, 0, 0);
+	}
+
+	if (m_state.vs_pc != m_vs_pc.get())
+	{
+		m_state.vs_pc = m_vs_pc.get();
+
+		m_ctx->VSSetConstantBuffers(1, 1, &m_state.vs_pc);
+	}
+}
+
 u16* GSDevice11::VSMapIndexBuffer(u32 count)
 {
 	if (count > (INDEX_BUFFER_SIZE / sizeof(u16)))
@@ -2845,8 +2880,6 @@ void GSDevice11::RenderHW(GSHWDrawConfig& config)
 			Console.Error("D3D11: Failed to upload structured vertices (%u)", config.nverts);
 			return;
 		}
-
-		config.cb_vs.base_vertex_index.x = m_vertex.start;
 	}
 	else
 	{
@@ -2863,7 +2896,7 @@ void GSDevice11::RenderHW(GSHWDrawConfig& config)
 		m_index.start = 0;
 		m_index.count = config.nindices;
 	}
-	else if (config.vs.UseVertexShaderExpandIndexBuffer())
+	else if (config.vs.UseVSExpandIndexBuffer())
 	{
 		VSSetIndexBuffer(config.indices, config.nindices);
 		IASetVertexBuffer(nullptr, 0); // Unbind the vertex buffer to prevent unwanted fetches.
@@ -3035,12 +3068,13 @@ void GSDevice11::SendHWDraw(const GSHWDrawConfig& config,
 	GSTexture* draw_rt_clone, GSTexture* draw_rt, GSTexture* draw_ds_clone, GSTexture* draw_ds,
 	const bool one_barrier, const bool full_barrier, const bool skip_first_barrier)
 {
-	const u32 expansion_factor = GetExpansionFactor(config.vs.expand);
+	const bool vs_indexing = config.vertex_shader_indexing;
+	const u32 vs_indexing_expansion = GetExpansionFactor(config.vs.expand);
 
 	auto Draw = [&](int offset, int count) {
-		if (config.vertex_shader_indexing)
+		if (config.vs.expand != GSHWDrawConfig::VSExpand::None)
 		{
-			DrawVertexShaderIndexedPrimitive(offset, count, expansion_factor);
+			DrawVSExpandIndexedPrimitive(offset, count, vs_indexing, vs_indexing_expansion);
 		}
 		else
 		{

@@ -25,8 +25,6 @@ layout(std140, set = 0, binding = 0) uniform cb0
 	vec2 PointSize;
 	uint MaxDepth;
 	uint pad_cb0;
-	uint BaseVertex;
-	uint BaseIndex;
 };
 
 layout(location = 0) out VSOutput
@@ -113,6 +111,14 @@ struct RawVertex
 	uint FOG;
 };
 
+layout(push_constant) uniform cb2
+{
+	uint BaseVertex;
+	uint BaseIndex;
+	uint pad_cb2_0;
+	uint pad_cb2_1;
+};
+
 layout(std140, set = 0, binding = 2) readonly buffer VertexBuffer {
 	RawVertex vertex_buffer[];
 };
@@ -135,12 +141,12 @@ uint load_index(uint _i)
 	uint i = _i + BaseIndex;
 	// i is even => load lower 16 bits; i odd => load upper 16 bits.
 	uint shift = (i & 1) << 4;
-	return BaseVertex + ((index_buffer[i >> 1] >> shift) & 0xFFFF);
+	return (index_buffer[i >> 1] >> shift) & 0xFFFF;
 }
 
 ProcessedVertex load_vertex(uint index)
 {
-	RawVertex rvtx = vertex_buffer[index];
+	RawVertex rvtx = vertex_buffer[BaseVertex + index];
 
 	vec2 a_st = rvtx.ST;
 	uvec4 a_c = uvec4(bitfieldExtract(rvtx.RGBA, 0, 8), bitfieldExtract(rvtx.RGBA, 8, 8),

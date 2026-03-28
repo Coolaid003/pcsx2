@@ -22,6 +22,9 @@
 #include <fstream>
 #include <sstream>
 
+static constexpr u32 g_vs_pc_index        = 4;
+static constexpr u32 g_vs_ib_index        = 3;
+static constexpr u32 g_vs_vb_index        = 2;
 static constexpr u32 g_vs_cb_index        = 1;
 static constexpr u32 g_ps_cb_index        = 0;
 
@@ -29,6 +32,7 @@ static constexpr u32 VERTEX_BUFFER_SIZE = 32 * 1024 * 1024;
 static constexpr u32 INDEX_BUFFER_SIZE = 16 * 1024 * 1024;
 static constexpr u32 VERTEX_UNIFORM_BUFFER_SIZE = 8 * 1024 * 1024;
 static constexpr u32 FRAGMENT_UNIFORM_BUFFER_SIZE = 8 * 1024 * 1024;
+static constexpr u32 VERTEX_PUSH_CONSTANT_BUFFER_SIZE = 1024 * 1024;
 static constexpr u32 TEXTURE_UPLOAD_BUFFER_SIZE = 128 * 1024 * 1024;
 
 namespace ReplaceGL
@@ -323,9 +327,10 @@ bool GSDeviceOGL::Create(GSVSyncMode vsync_mode, bool allow_present_throttle)
 		m_expand_index_stream_buffer = GLStreamBuffer::Create(GL_ARRAY_BUFFER, INDEX_BUFFER_SIZE);
 		m_vertex_uniform_stream_buffer = GLStreamBuffer::Create(GL_UNIFORM_BUFFER, VERTEX_UNIFORM_BUFFER_SIZE);
 		m_fragment_uniform_stream_buffer = GLStreamBuffer::Create(GL_UNIFORM_BUFFER, FRAGMENT_UNIFORM_BUFFER_SIZE);
+		m_vertex_push_constants_stream_buffer = GLStreamBuffer::Create(GL_UNIFORM_BUFFER, VERTEX_PUSH_CONSTANT_BUFFER_SIZE);
 		glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &m_uniform_buffer_alignment);
 		if (!m_vertex_stream_buffer || !m_index_stream_buffer || !m_expand_index_stream_buffer ||
-			!m_vertex_uniform_stream_buffer || !m_fragment_uniform_stream_buffer)
+			!m_vertex_uniform_stream_buffer || !m_fragment_uniform_stream_buffer || !m_vertex_push_constants_stream_buffer)
 		{
 			Host::ReportErrorAsync("GS", "Failed to create vertex/index/uniform streaming buffers");
 			return false;
@@ -365,14 +370,16 @@ bool GSDeviceOGL::Create(GSVSyncMode vsync_mode, bool allow_present_throttle)
 			glGenBuffers(1, &m_expand_ibo);
 			glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_expand_ibo);
 			glBufferData(GL_ELEMENT_ARRAY_BUFFER, EXPAND_BUFFER_SIZE, expand_data.get(), GL_STATIC_DRAW);
-			glBindBufferRange(GL_SHADER_STORAGE_BUFFER, 2, m_vertex_stream_buffer->GetGLBufferId(), 0, VERTEX_BUFFER_SIZE);
+			glBindBufferRange(GL_SHADER_STORAGE_BUFFER, g_vs_vb_index, m_vertex_stream_buffer->GetGLBufferId(), 0, VERTEX_BUFFER_SIZE);
 		}
 
 		if (m_features.aa1)
 		{
 			glGenVertexArrays(1, &m_dummy_vao);
-			glBindBufferRange(GL_SHADER_STORAGE_BUFFER, 3, m_expand_index_stream_buffer->GetGLBufferId(), 0, INDEX_BUFFER_SIZE);
+			glBindBufferRange(GL_SHADER_STORAGE_BUFFER, g_vs_ib_index, m_expand_index_stream_buffer->GetGLBufferId(), 0, INDEX_BUFFER_SIZE);
 		}
+
+		VSSetPushConstants(0, 0, true); // Avoid undefined data.
 	}
 
 	// ****************************************************************
@@ -938,6 +945,7 @@ void GSDeviceOGL::DestroyResources()
 
 	m_fragment_uniform_stream_buffer.reset();
 	m_vertex_uniform_stream_buffer.reset();
+	m_vertex_push_constants_stream_buffer.reset();
 
 	glBindVertexArray(0);
 	if (m_expand_ibo != 0)
@@ -1160,20 +1168,22 @@ void GSDeviceOGL::DrawIndexedPrimitive(int offset, int count)
 		static_cast<GLint>(m_vertex.start));
 }
 
-void GSDeviceOGL::DrawVertexShaderIndexedPrimitive(int offset, int count, int expansion_factor)
+void GSDeviceOGL::DrawVSExpandIndexedPrmitive(int offset, int count, bool vs_indexing, int vs_indexing_expansion)
 {
 	//ASSERT(offset + count <= (int)m_index.count);
 
-	// Vertex shader needs the updated offset into the index buffer.
-	int full_offset = m_index.start + offset;
-	if (m_vs_cb_cache.base_vertex_index.y != full_offset)
-	{
-		m_vs_cb_cache.base_vertex_index.y = full_offset;
-		VSSetUniformBuffer(m_vs_cb_cache);
-	}
-
 	g_perfmon.Put(GSPerfMon::DrawCalls, 1);
-	glDrawArrays(m_draw_topology, 0, count * expansion_factor);
+	if (vs_indexing)
+	{
+		VSSetPushConstants(m_vertex.start, m_index.start + offset);
+		glDrawArrays(m_draw_topology, 0, count * vs_indexing_expansion);
+	}
+	else
+	{
+		VSSetPushConstants(m_vertex.start);
+		glDrawElementsBaseVertex(m_draw_topology, count, GL_UNSIGNED_SHORT,
+			reinterpret_cast<void*>((static_cast<u32>(m_index.start) + static_cast<u32>(offset)) * sizeof(u16)), 0);
+	}
 }
 
 void GSDeviceOGL::CommitClear(GSTexture* t, bool use_write_fbo)
@@ -2126,6 +2136,19 @@ void GSDeviceOGL::PSSetUniformBuffer(GSHWDrawConfig::PSConstantBuffer& cb)
 		m_uniform_buffer_alignment, &cb, sizeof(cb));
 }
 
+void GSDeviceOGL::VSSetPushConstants(u32 base_vertex, u32 base_index, bool force_update)
+{
+	GSHWDrawConfig::VSPushConstants vs_pc;
+	vs_pc.base_vertex = base_vertex;
+	vs_pc.base_index = base_index;
+
+	if (m_vs_pc_cache.Update(vs_pc) || force_update)
+	{
+		WriteToStreamBuffer(m_vertex_push_constants_stream_buffer.get(), g_vs_pc_index,
+			m_uniform_buffer_alignment, &vs_pc, sizeof(vs_pc));
+	}
+}
+
 void GSDeviceOGL::IASetVAO(GLuint vao)
 {
 	if (GLState::vao == vao)
@@ -2722,20 +2745,17 @@ void GSDeviceOGL::RenderHW(GSHWDrawConfig& config)
 
 	if (config.vs.UseFixedExpandIndexBuffer())
 	{
-		m_vertex.start *= GetExpansionFactor(config.vs.expand);
 		IASetVAO(m_expand_vao);
 		m_index.start = 0;
 		m_index.count = config.nindices;
 	}
-	else if (config.vs.UseVertexShaderExpandIndexBuffer())
+	else if (config.vs.UseVSExpandIndexBuffer())
 	{
-		config.cb_vs.base_vertex_index.x = m_vertex.start;
 		IASetVAO(m_dummy_vao); // Unbind vertex buffer from IA to prevent unwanted fetches.
 		VSSetIndexBuffer(config.indices, config.nindices);
 	}
 	else
 	{
-		m_vertex.start *= GetExpansionFactor(config.vs.expand);
 		IASetVAO(m_vao);
 		IASetIndexBuffer(config.indices, config.nindices);
 	}
@@ -2991,12 +3011,13 @@ void GSDeviceOGL::RenderHW(GSHWDrawConfig& config)
 
 void GSDeviceOGL::SendHWDraw(const GSHWDrawConfig& config, bool one_barrier, bool full_barrier)
 {
-	const u32 expansion_factor = GetExpansionFactor(config.vs.expand);
+	const bool vs_indexing = config.vertex_shader_indexing;
+	const u32 vs_indexing_expansion = GetExpansionFactor(config.vs.expand);
 
 	auto Draw = [&](int offset, int count) {
-		if (config.vertex_shader_indexing)
+		if (config.vs.expand != GSHWDrawConfig::VSExpand::None)
 		{
-			DrawVertexShaderIndexedPrimitive(offset, count, expansion_factor);
+			DrawVSExpandIndexedPrmitive(offset, count, vs_indexing, vs_indexing_expansion);
 		}
 		else
 		{
