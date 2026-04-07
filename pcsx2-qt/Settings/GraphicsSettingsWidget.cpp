@@ -292,8 +292,8 @@ GraphicsSettingsWidget::GraphicsSettingsWidget(SettingsWindow* settings_dialog, 
 
 		// Don't allow setting hardware fixes globally.
 		// Too many stupid YouTube "best settings" guides that break other games.
-		m_hw.hardwareRenderingOptionsLayout->removeWidget(m_hw.enableHWFixes);
-		delete m_hw.enableHWFixes;
+		m_hw.miscGroupBox->layout()->removeWidget(m_hw.enableHWFixes);
+		m_hw.enableHWFixes->deleteLater();
 		m_hw.enableHWFixes = nullptr;
 	}
 #endif
