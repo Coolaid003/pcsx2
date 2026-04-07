@@ -65,7 +65,7 @@ namespace GameList
 	static bool GetGameListEntryFromCache(const std::string& path, GameList::Entry* entry);
 	static void ScanDirectory(const char* path, bool recursive, bool only_cache, const std::vector<std::string>& excluded_paths,
 		const PlayedTimeMap& played_time_map, const INISettingsInterface& custom_attributes_ini, ProgressCallback* progress);
-	static bool AddFileFromCache(const std::string& path, std::time_t timestamp, const PlayedTimeMap& played_time_map);
+	static bool AddFileFromCache(const std::string& path, std::time_t timestamp, const PlayedTimeMap& played_time_map, const INISettingsInterface& custom_attributes_ini);
 	static bool ScanFile(std::string path, std::time_t timestamp, std::unique_lock<std::recursive_mutex>& lock,
 		const PlayedTimeMap& played_time_map, const INISettingsInterface& custom_attributes_ini);
 
@@ -714,7 +714,7 @@ void GameList::ScanDirectory(const char* path, bool recursive, bool only_cache, 
 		}
 
 		std::unique_lock lock(s_mutex);
-		if (GetEntryForPath(ffd.FileName.c_str()) || AddFileFromCache(ffd.FileName, ffd.ModificationTime, played_time_map) || only_cache)
+		if (GetEntryForPath(ffd.FileName.c_str()) || AddFileFromCache(ffd.FileName, ffd.ModificationTime, played_time_map, custom_attributes_ini) || only_cache)
 		{
 			continue;
 		}
@@ -729,7 +729,7 @@ void GameList::ScanDirectory(const char* path, bool recursive, bool only_cache, 
 	progress->PopState();
 }
 
-bool GameList::AddFileFromCache(const std::string& path, std::time_t timestamp, const PlayedTimeMap& played_time_map)
+bool GameList::AddFileFromCache(const std::string& path, std::time_t timestamp, const PlayedTimeMap& played_time_map, const INISettingsInterface& custom_attributes_ini)
 {
 	Entry entry;
 	if (!GetGameListEntryFromCache(path, &entry) || entry.last_modified_time != timestamp)
@@ -746,6 +746,7 @@ bool GameList::AddFileFromCache(const std::string& path, std::time_t timestamp, 
 		entry.total_played_time = iter->second.total_played_time;
 	}
 
+	entry.is_favorite = custom_attributes_ini.GetBoolValue(entry.path.c_str(), "Favorited", false);
 	s_entries.push_back(std::move(entry));
 	return true;
 }
@@ -783,6 +784,8 @@ bool GameList::ScanFile(std::string path, std::time_t timestamp, std::unique_loc
 		entry.last_played_time = iter->second.last_played_time;
 		entry.total_played_time = iter->second.total_played_time;
 	}
+
+	entry.is_favorite = custom_attributes_ini.GetBoolValue(entry.path.c_str(), "Favorited", false);
 
 	auto custom_title = custom_attributes_ini.GetOptionalStringValue(entry.path.c_str(), "Title");
 	if (custom_title)
@@ -1457,6 +1460,39 @@ bool GameList::DownloadCovers(const std::vector<std::string>& url_templates, boo
 std::string GameList::GetCustomPropertiesFile()
 {
 	return Path::Combine(EmuFolders::Settings, "custom_properties.ini");
+}
+
+bool GameList::IsGameFavorited(const std::string& path)
+{
+	std::unique_lock lock(s_mutex);
+	const GameList::Entry* entry = GetEntryForPath(path.c_str());
+	if (entry)
+		return entry->is_favorite;
+
+	return false;
+}
+
+void GameList::SetGameFavorite(const std::string& path, bool favorite)
+{
+	INISettingsInterface custom_attributes(GetCustomPropertiesFile());
+	custom_attributes.Load();
+
+	if (favorite)
+	{
+		custom_attributes.SetBoolValue(path.c_str(), "Favorited", true);
+	}
+	else
+	{
+		custom_attributes.DeleteValue(path.c_str(), "Favorited");
+	}
+
+	if (custom_attributes.Save())
+	{
+		std::unique_lock lock(s_mutex);
+		GameList::Entry* entry = const_cast<GameList::Entry*>(GetEntryForPath(path.c_str()));
+		if (entry)
+			entry->is_favorite = favorite;
+	}
 }
 
 void GameList::CheckCustomAttributesForPath(const std::string& path, bool& has_custom_title, bool& has_custom_region)
