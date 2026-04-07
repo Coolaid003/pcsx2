@@ -30,6 +30,9 @@ private Q_SLOTS:
 	void onStandardVolumeChanged(const int new_value);
 	void onFastForwardVolumeChanged(const int new_value);
 	void onOutputMutedChanged(const int new_state);
+	void onVolumeSyncChanged(const int new_state);
+	void updateVolumeSyncState();
+	void resetVolumeAction(bool per_game, const char* key, QSlider* slider, QLabel* label);
 
 	void onExpansionSettingsClicked();
 	void onStretchSettingsClicked();
